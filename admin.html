@@ -601,7 +601,9 @@ td.num{ font-family:"WDXL Lubrifont TC",monospace; text-align:right; white-space
           $("dash").hidden = false;
           renderConnectivity(res);
           loadAnalytics(res);
-          setView("conn");
+          // a link can name the tab, e.g. admin.html#feedback from the desktop HUD
+          var tab = location.hash.slice(1);
+          setView(/^(conn|basho|analytics|users|boards|feedback)$/.test(tab) ? tab : "conn");
         } else if (res && res.error === "Not authorised."){
           err.textContent = "Incorrect admin key.";
         } else {

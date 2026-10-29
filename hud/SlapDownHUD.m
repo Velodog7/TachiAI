@@ -905,6 +905,19 @@ static int KeychainSelfTest(void) {
     return set && same && gone ? 0 : 1;
 }
 
+/* The HUD shows no menu bar, but AppKit still looks for ⌘X, ⌘C, ⌘V and ⌘A in
+   the main menu's Edit items; without them the admin key dialog can't be
+   pasted into. */
+static NSMenu *EditMenu(void) {
+    NSMenu *bar = [NSMenu new], *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+    [bar addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+    [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+    return bar;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
@@ -922,6 +935,7 @@ int main(int argc, const char *argv[]) {
         }
         app.delegate = delegate;
         app.activationPolicy = NSApplicationActivationPolicyAccessory;
+        app.mainMenu = EditMenu();
         [app run];
     }
     return 0;

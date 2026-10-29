@@ -25,3 +25,6 @@ Claude outputs/
 
 # PGlite for ./tests/run.sh sql (npm i --prefix tests/engine/.deps @electric-sql/pglite@0.5.8)
 tests/engine/.deps/
+
+# The desktop HUD app, built by hud/build.sh
+hud/build/

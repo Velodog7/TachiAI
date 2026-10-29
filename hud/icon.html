@@ -1,0 +1,18 @@
+<!doctype html>
+<!-- The HUD's app icon: the sumo face from the site's logo on a navy tile.
+     Render at 1024×1024 with a transparent background, then make AppIcon.icns:
+       chrome --headless=new --screenshot=icon.png --window-size=1024,1024 \
+              --default-background-color=00000000 hud/icon.html
+       (an iconset from sips -z at 16…1024, then iconutil -c icns) -->
+<html><head><meta charset="utf-8"><style>
+  html, body { margin: 0; background: transparent; }
+  .tile { position: absolute; left: 100px; top: 100px; width: 824px; height: 824px; border-radius: 186px;
+          background: radial-gradient(circle at 50% 30%, #3b3263 0%, #241e3d 58%, #17132a 100%);
+          box-shadow: inset 0 0 0 2px rgba(255,255,255,.07), 0 18px 40px rgba(0,0,0,.35); }
+  /* the face is the round emblem at the left end of the wide logo: 137px across at (89, 117) */
+  .face { position: absolute; left: 232px; top: 232px; width: 560px; height: 560px; border-radius: 50%; overflow: hidden; }
+  .face img { position: absolute; width: 4886px; height: 946px; left: -71px; top: -181px; }
+</style></head><body>
+  <div class="tile"></div>
+  <div class="face"><img src="../SumoSlapdown-logowide.svg" alt=""></div>
+</body></html>

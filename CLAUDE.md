@@ -27,6 +27,7 @@ This file is the stuff that is easy to get wrong.
 | Moving between backends | `apps-script/migrate.gs`: `cutover`, `revertToAppsScript`; the `__FORWARD_TO` switch in `sumo-fantasy.gs`; the routing in `gg-config.js` |
 | Tools | `tools/build-backend.mjs`, `tools/learn-sheets.mjs`; between basho, `tools/finish-basho.mjs`, `tools/check-banzuke.mjs` and `tools/jsa-portrait.py` (portraits) |
 | Tests | `tests/`; see `tests/README.md` |
+| Desktop HUD | `hud/`: Slap Down HUD, a macOS panel and menu bar dot that watches the site from public endpoints. Objective-C; `hud/build.sh` builds `hud/build/Slap Down HUD.app` (git-ignored) |
 
 Everything uses relative paths and must sit in one flat directory when deployed.
 

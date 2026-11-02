@@ -2,7 +2,7 @@
 /* Roll the bundled rikishi data forward once a basho is over.
 
      node tools/finish-basho.mjs 202609            # dry run: says what would change
-     node tools/finish-basho.mjs 202609 --write    # writes gg-dossier.js and analysis.html
+     node tools/finish-basho.mjs 202609 --write    # writes gg-dossier.js, analysis.html and dohyo.html
 
    The live banzuke sync keeps RANKS current on every page by itself. What it
    can't do is move the bundled record along: gg-dossier.js's rows describe the
@@ -18,6 +18,7 @@
      values whose page names the same rikishi; the rest are left alone).
    - analysis.html: FINISHED_BASHO_ID, BASHO_END, FINISHED_AW, AWARDS, the rank
      slots (AGO2_RANK, AGO3_RANK), HL and FIN_HL, and the #bashoRecap paragraph.
+   - dohyo.html: the simulator's Elo in ROSTER, the same sumostats values.
    - Words: tools/basho-notes/<id>.json holds what a person writes each basho
      (form, injury notes, highlights, the recap, newcomers' profiles). Nothing
      here invents prose; a wrestler without a note keeps his old one.
@@ -310,6 +311,22 @@ analysis = analysis.replace(/const FINISHED_BASHO_ID="\d{6}"/, `const FINISHED_B
 analysis = analysis.replace(/const BASHO_END="[\d-]+"/, `const BASHO_END="${String(info.endDate || '').slice(0, 10)}"`);
 if (notes.recap) analysis = analysis.replace(/(<p class="src" id="bashoRecap">)[\s\S]*?(<\/p>)/, (m, a, b) => a + notes.recap + b);
 
+/* --------------------------------------------------------- the simulator */
+/* dohyo.html keeps its own Elo for each man in ROSTER (one line of JSON). This
+   script used to leave it alone, so Kyūshū 2026 was first simulated on ratings
+   from before Aki: one of 42 matched, and Oho (M10) took the cup 7% of the time
+   instead of 0.1%. Same sumostats values as the dossier; a man without one
+   keeps his. */
+const DOHYO = join(ROOT, 'dohyo.html');
+function setSimElo(text, elo) {
+  const m = text.match(/^const ROSTER = (\{.*\});/m);
+  if (!m) throw new Error('ROSTER not found in dohyo.html');
+  const roster = JSON.parse(m[1]); let changed = 0;
+  for (const [n, r] of Object.entries(roster)) if (elo[n] && r.elo !== elo[n]) { r.elo = elo[n]; changed++; }
+  return { changed, text: text.slice(0, m.index) + 'const ROSTER = ' + JSON.stringify(roster) + ';' + text.slice(m.index + m[0].length) };
+}
+const sim = setSimElo(readFileSync(DOHYO, 'utf8'), elo);
+
 /* ------------------------------------------------------------- report */
 console.log(`${label(PREV)} -> ${label(BASHO)} finished; ages as of ${nextStart.slice(0, 10)}`);
 console.log(`  dossier: ${summary.rows} rows moved, ${summary.elo} Elo values from sumostats, ${summary.notes} notes applied, ${added} newcomer${added === 1 ? '' : 's'} added`);
@@ -318,5 +335,6 @@ console.log(`  honours: yusho ${Object.entries(yusho).map(([n, t]) => t + ' ' + 
 console.log(`           jun-yusho ${[...jun].join(', ') || '-'}; prizes ${Object.entries(prizes).map(([n, p]) => n + ' ' + p.join('+')).join(', ') || '-'}; kinboshi ${Object.entries(kin).map(([n, k]) => n + (k > 1 ? ' x' + k : '')).join(', ') || '-'}`);
 const noForm = names.filter(n => FIN.byName[n] && !(notes.form || {})[n]);
 if (noForm.length) console.log(`  no new form note for ${noForm.length}: ${noForm.join(', ')}`);
-if (WRITE) { writeFileSync(DOSSIER, dossier); writeFileSync(ANALYSIS, analysis); console.log('written.'); }
+console.log(`  simulator: ${sim.changed} Elo value${sim.changed === 1 ? '' : 's'} changed in dohyo.html`);
+if (WRITE) { writeFileSync(DOSSIER, dossier); writeFileSync(ANALYSIS, analysis); writeFileSync(DOHYO, sim.text); console.log('written.'); }
 else console.log('dry run: nothing written (add --write).');

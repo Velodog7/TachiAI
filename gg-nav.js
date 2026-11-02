@@ -591,6 +591,7 @@
     f.innerHTML =
       '<span class="gg-foot__mark">SUMO SLAP DOWN</span>' +
       terms +
+      '<a href="https://sumoslapdown.substack.com" target="_blank" rel="noopener">Newsletter</a>' +
       '<a href="https://sumo-api.com" target="_blank" rel="noopener noreferrer">Data from sumo-api</a>' +
       '<span class="gg-foot__note">Not affiliated with the Nihon Sumo Ky\u014dkai. ' +
         'Grades, projections and simulations are one fan\u2019s model, not official.</span>';

@@ -2924,7 +2924,8 @@ async function renderKeepers(lg, meCommish){
 
   if (lg.draftStatus === "active") {
     el.innerHTML = `<div class="lg-draftroom">
-      <h4>Snake draft — live</h4>
+      <h4 id="lgDraftHead">Snake draft — live</h4>
+      <p class="lg-myteam__hint" id="lgRedraftNote" hidden></p>
       <div class="lg-draft-turn" id="lgDraftTurn"><span class="gg-spin"></span>Loading…</div>
       <div class="lg-conn" id="lgConn" hidden role="status" aria-live="polite"></div>
       <div class="lg-alert" id="lgAlert" hidden role="alert"></div>
@@ -2954,6 +2955,10 @@ async function renderKeepers(lg, meCommish){
       <p class="lg-draft-msg" id="lgDraftMsg" hidden></p>
       <h4 style="margin-top:14px">Picks so far</h4>
       <div class="lg-draft-board" id="lgDraftBoard"></div>
+      <div id="lgKeptWrap" hidden>
+        <h4 style="margin-top:14px">Already on rosters (keepers)</h4>
+        <div class="lg-draft-board" id="lgKeptBoard"></div>
+      </div>
       <div class="lg-chat">
         <h4>Draft chat</h4>
         <div class="lg-chat__log" id="lgChatLog"></div>
@@ -2968,7 +2973,7 @@ async function renderKeepers(lg, meCommish){
     wireDraftBoard(lg);
     /* the room was just rebuilt: the grid is empty, so no cached signature */
     draftSel = ""; draftSending = false; draftGridSig = ""; draftMsg = "";
-    draftPool = []; draftHay = {}; draftFilter = ""; draftFlipped = {}; chatSig = ""; pausedSig = ""; cmSig = "";
+    draftPool = []; draftHay = {}; draftFilter = ""; draftFlipped = {}; chatSig = ""; pausedSig = ""; cmSig = ""; keptSig = "";
     wireChat(lg);
     if (meCommish) wireDraftControls(lg);
     const find = $("lgDraftFind");
@@ -2997,7 +3002,13 @@ async function renderKeepers(lg, meCommish){
   });
 
   if (lg.draftStatus === "keepers") {
-    el.innerHTML = `<div class="lg-draftroom"><h4>Keeper declarations <span class="lg-rm-window open">end of basho</span></h4><div id="keepBody">${ggSpinner('Loading your roster','sm')}</div></div>${lastBoard()}`;
+    /* The re-draft opens in the draft room the moment declarations close, with
+       the pick clock running, so the board is set here, beforehand: it is what
+       the room drafts from when a clock runs out. */
+    el.innerHTML = `<div class="lg-draftroom"><h4>Keeper declarations <span class="lg-rm-window open">end of basho</span></h4><div id="keepBody">${ggSpinner('Loading your roster','sm')}</div></div>
+      <p class="lg-myteam__hint lg-rd-next">When declarations close, the re-draft opens in the draft room: a snake draft, worst finish first, everyone’s keepers already on their rosters, each team drafting what it’s short. If your clock runs out, the room drafts the top name left on your board below.</p>
+      ${draftBoardPanelHTML(lg)}${lastBoard()}`;
+    wireDraftBoard(lg);
     wireLastBoard();
     await renderKeeperWindow(lg);
     if (keepPollTimer) clearInterval(keepPollTimer);
@@ -3118,7 +3129,7 @@ async function renderKeepers(lg, meCommish){
     if (!confirm("Open the supplemental re-draft?\n\nThis releases anyone demoted out of the top two divisions and starts a worst-first draft to fill rosters.")) return;
     orBtn.disabled=true; const st=$("lgRedraftStatus"); st.textContent=" Reading the banzuke\u2026"; st.className="status";
     const r = await GyojiGuide.openRedraft(lg.id);
-    if (r && r.ok){ lg.draftStatus="redraft"; renderLeague(); }
+    if (r && r.ok){ lg.draftStatus = r.draftStatus || "active"; renderLeague(); }   // the re-draft runs in the draft room
     else { orBtn.disabled=false; st.textContent=" "+((r&&r.error)||"Couldn\u2019t open the re-draft."); st.className="status err"; }
   };
   loadTradesList(lg.id);
@@ -3280,7 +3291,7 @@ async function renderKeeperWindow(lg){
     cl.disabled = true; const st = document.getElementById("kwCloseStatus");
     st.textContent = " Applying\u2026"; st.className = "status";
     const r = await GyojiGuide.closeKeeperWindow(lg.id);
-    if (r && r.ok){ if (keepPollTimer) clearInterval(keepPollTimer); lg.draftStatus = "redraft"; renderLeague(); }
+    if (r && r.ok){ if (keepPollTimer) clearInterval(keepPollTimer); lg.draftStatus = r.draftStatus || "active"; renderLeague(); }
     else { cl.disabled = false; st.textContent = " "+((r&&r.error)||"Couldn\u2019t close."); st.className = "status err"; }
   };
 }
@@ -4002,7 +4013,9 @@ async function pollDraftOnce(lg){
     setDraftPollMs(lg, (meOnClock && !paused && left <= 6) ? 1200 : 4000);
   }
 
-  const picked = new Set((res.pickedNames||[]).map(n=>n.toLowerCase()));
+  /* a re-draft's keepers are on rosters before the first pick: never draftable */
+  const picked = new Set((res.pickedNames||[]).concat(res.keptNames||[]).map(n=>n.toLowerCase()));
+  paintRedraft(res);
   let pool = Object.keys(RK).filter(n=>onBanzuke(n) && rikDivision(n)===turn.phase && !picked.has(n.toLowerCase()));
   /* On your turn the grid is ordered by YOUR board, not the banzuke — the whole
      point of setting one is that draft day starts with your man at the front.
@@ -4041,6 +4054,32 @@ async function pollDraftOnce(lg){
     const you = acct && p.handle.toLowerCase()===acct.handle.toLowerCase();
     return `<div class="${you?"me":""}"><span class="h">R${p.round} · ${esc(p.handle)}</span><span>${esc(p.rikishi)}</span></div>`;
   }).join("") || `<p class="lg-locked-note">No picks yet.</p>`;
+}
+
+/* A re-draft in the room: say so, and show what every team kept. Painted on
+   each poll; cheap, and only the kept list can change (a rewind never touches it). */
+let keptSig = "";
+function paintRedraft(res){
+  const rd = res.redraft, head = $("lgDraftHead"), note = $("lgRedraftNote"), wrap = $("lgKeptWrap");
+  if (!rd){ if (wrap) wrap.hidden = true; if (note) note.hidden = true; return; }
+  if (head) head.textContent = "Re-draft \u2014 live";
+  if (note && note.hidden){
+    note.hidden = false;
+    note.textContent = (rd.basho ? rd.basho + ": " : "") + "everyone\u2019s keepers are already on their rosters, and each team drafts only what it\u2019s short. Worst finish picks first; a team that\u2019s full is skipped.";
+  }
+  const kept = res.kept || {}, order = (res.league && res.league.draftOrder) || Object.keys(kept);
+  const sig = JSON.stringify(kept);
+  if (!wrap || sig === keptSig) return;
+  keptSig = sig;
+  wrap.hidden = false;
+  const box = $("lgKeptBoard"); if (!box) return;
+  box.innerHTML = order.map(h=>{
+    const k = kept[h] || { makuuchi:[], juryo:[] }, you = acct && String(h).toLowerCase()===acct.handle.toLowerCase();
+    const n = (rd.needs || {})[String(h).toLowerCase()] || { mk:0, jr:0 };
+    const owed = [n.mk ? n.mk + " Makuuchi" : "", n.jr ? n.jr + " J\u016bry\u014d" : ""].filter(Boolean).join(" + ") || "nothing";
+    return `<div class="${you?"me":""}"><span class="h">${esc(h)} \u00b7 drafts ${esc(owed)}</span>`
+      + `<span>${esc(k.makuuchi.concat(k.juryo).join(", ") || "\u2014")}</span></div>`;
+  }).join("");
 }
 
 function tradeFormHTML(members){

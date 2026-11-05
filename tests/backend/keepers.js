@@ -232,8 +232,9 @@ t('the released wrestlers land back in the re-draft pool', ()=>{
   ok(c.setLeagueKeepers({handle:'sean',auth:AUTH.sean,id:id,keepMk:1,keepJr:0}),'set');
   ok(c.openKeeperWindow({handle:'sean',auth:AUTH.sean,id:id}),'open');
   const res=ok(c.closeKeeperWindow({handle:'sean',auth:AUTH.sean,id:id}),'close');
-  assert.strictEqual(c.leagueRow(id).draftStatus,'redraft','should hand straight over to the re-draft');
-  const pool=c.redraftPool_(id).map(x=>x.name);
+  assert.strictEqual(c.leagueRow(id).draftStatus,'active','should hand straight over to the re-draft room');
+  const owned=c.ownedBy_(id), L=c.leagueRow(id);
+  const pool=L.defaultOrder.makuuchi.concat(L.defaultOrder.juryo).filter(n=>!owned[n.toLowerCase()]);
   assert.ok(pool.indexOf(MAK[1])>=0, 'a released Makuuchi wrestler must be draftable again');
   assert.ok(pool.indexOf(JUR[0])>=0, 'the whole farm was released (keepJr 0) so it must be in the pool');
   assert.ok(res.released.length>0, 'the close reports what it released');
@@ -274,7 +275,7 @@ section('leagues with no limit behave exactly as before');
 t('the re-draft still runs straight through', ()=>{
   const {c,id}=league({ demoted:[MAK[1]] });
   const r=ok(c.openSupplementalDraft({handle:'sean',auth:AUTH.sean,id:id}),'open redraft');
-  assert.strictEqual(c.leagueRow(id).draftStatus,'redraft');
+  assert.strictEqual(c.leagueRow(id).draftStatus,'active');
   assert.ok(r.released.indexOf(MAK[1])>=0,'still releases anyone who left the top two divisions');
   assert.strictEqual(rosterOf(c,id,'mika').mk.length,4,'everyone else is kept, as before');
 });

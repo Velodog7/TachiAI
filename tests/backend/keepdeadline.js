@@ -177,8 +177,8 @@ console.log('\nat the deadline');
     assert.strictEqual(JSON.stringify(mk.map(x => x.name + ' ' + x.wins)), '["Ura 2","Onosato 0"]');
   });
   ctx.refreshResults();
-  t('once the new basho is in, the import closes it and opens the re-draft', () =>
-    assert.strictEqual(L(ctx).draftStatus, 'redraft'));
+  t('once the new basho is in, the import closes it and opens the re-draft room', () =>
+    assert.strictEqual(L(ctx).draftStatus, 'active'));
   t('the cuts follow the declarations; whoever never declared keeps his best by wins', () => {
     const own = h => ctx.__store.KeeperRosters.rows.filter(r => r[1] === h).map(r => r[2]);
     assert.deepStrictEqual(JSON.stringify(own('ace')), '["Hoshoryu"]');        // declared
@@ -210,7 +210,7 @@ console.log('\nat the deadline');
   t('and the commissioner can still close early by hand once the new basho is in', () => {
     const r = ctx.closeKeeperWindow(sean(ctx));
     assert.ok(r.ok, JSON.stringify(r));
-    assert.strictEqual(L(ctx).draftStatus, 'redraft');
+    assert.strictEqual(L(ctx).draftStatus, 'active');
   });
 }
 
@@ -299,7 +299,7 @@ console.log('\nthe keeper clock (every few minutes, not just hourly)');
   setCell(ctx, 23, new Date(Date.now() - 60000).toISOString());
   ctx.keeperClock();
   t('and closes it once the deadline passes, without waiting for the hourly import', () =>
-    assert.strictEqual(L(ctx).draftStatus, 'redraft'));
+    assert.strictEqual(L(ctx).draftStatus, 'active'));
 }
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');

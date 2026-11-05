@@ -102,8 +102,39 @@ deadline; `settleDraft_` and `makePick` both refuse while it is set. A rewind
 deletes picks `>= toPick` plus the roster rows they created, and always leaves
 the draft **paused** with a full clock for whoever is back on it. A finished
 draft can be reopened only before any trade, add/drop, keeper roll-over or
-tournament. The supplemental re-draft logs every pick as index 0 with phase
-`redraft` — the guard and the rewind both skip those rows.
+tournament. The old supplemental re-draft screen (status `redraft`, gone
+since 2026-11-05) logged every pick as index 0 with phase `redraft` — the
+guard and the rewind both still skip those rows.
+
+### The re-draft runs in the draft room (2026-11-05)
+
+`startSupplementalDraft_` (after the keeper cut, or straight from
+`openSupplementalDraft` with no limits) puts the league back to `active` in
+the ordinary draft room: snake, worst finish first (`keeperStandings`), the
+league's own pick clock, auto-draft off each member's board, and the
+commissioner's pause/resume/rewind. The old screen had no clock, so one
+absent member stopped the re-draft for everyone.
+
+- Every team starts with its keepers on its roster and drafts only what it is
+  short. Leagues col 24 `redraft` = `{ gen, needs, startedAt }`; `needs` is
+  `{ handle(lower): { mk, jr } }`, trimmed to the pool if the banzuke runs
+  short. `draftTurn(order, plan, idx, needs)` walks the same snake but passes
+  over a team that is full in a phase; without `needs` it is the first
+  draft's snake, byte for byte (tested for every league shape). Go through
+  `turnOf_(L, idx)`, never `draftTurn` directly, in draft code.
+- Picks are logged under `gen` (the basho) in DraftPicks col 8; the first
+  draft's are blank. `draftPicksOf(id, gen)` reads one round only, so the
+  tripwire, the stale-row check and a rewind never see (or delete) the first
+  draft. A league re-drafts once per basho.
+- Kept men are taken: `ownedBy_` feeds the auto-drafter and `makePick`, and
+  `draftState` returns `kept` / `keptNames` / `redraft` for the room. A
+  re-draft also checks the phase's division against the new banzuke (stored
+  in rank order as `defaultOrder`), because boards saved for the first draft
+  still list men by their old divisions.
+- A finished re-draft reopens (rewind) only before the basho's first result,
+  and only if nothing changed hands since `startedAt`.
+- Tests: `tests/backend/redraftroom.js` (a real 56-pick first draft, then the
+  roll-over and the re-draft to the end; fails on the old code).
 
 While a draft is paused, the draft date + agreement (cols 13-14) double as the
 **restart time**: `draftState` returns `restartAt` / `restartAgreed`, the

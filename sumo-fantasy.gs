@@ -116,7 +116,7 @@ function parseScoring(cell) {
 // Bump this whenever the backend changes. Fetch <exec>?action=version to
 // confirm which code is actually LIVE — if this number doesn't match, the
 // deploy didn't land (you saved but didn't "Deploy → New version").
-var BACKEND_VERSION = '2026-10-23-new-banzuke';
+var BACKEND_VERSION = '2026-11-05-redraft-room';
 /* The pick clock. A member with auto-draft ON is given only a short grace —
    he asked to be drafted for, so there is nothing to wait for. A member with
    it OFF gets the league's full clock before the board picks for him. Either
@@ -144,7 +144,7 @@ function setup() {
   ensureSheet(ss, SHEET_RANKINGS, ['handle', 'rankIdx', 'bashoCount', 'topStreak', 'lastBasho']);
   var rosters = ensureSheet(ss, SHEET_ROSTERS, ['leagueId', 'handle', 'rikishi', 'division', 'acquiredVia', 'acquiredAt', 'slot']);
   migrateRostersSlot(rosters);
-  ensureSheet(ss, SHEET_PICKS, ['leagueId', 'pickIndex', 'round', 'phase', 'handle', 'rikishi', 'pickedAt']);
+  ensureSheet(ss, SHEET_PICKS, ['leagueId', 'pickIndex', 'round', 'phase', 'handle', 'rikishi', 'pickedAt', 'draft']);
   ensureSheet(ss, SHEET_TRADES, ['id', 'leagueId', 'fromHandle', 'toHandle', 'offer', 'request', 'status', 'createdAt', 'resolvedAt']);
   ensureSheet(ss, SHEET_FEEDBACK, ['createdAt', 'kind', 'handle', 'subject', 'message', 'targetUser', 'page', 'status']);
   var pageviews = ensureSheet(ss, SHEET_PAGEVIEWS, ['ts', 'page', 'visitorId', 'tz']);
@@ -263,6 +263,11 @@ function ensureKeepDeadlineHead_(sh){
   var head = sh.getRange(1, 1, 1, Math.max(KEEP_DEADLINE_COL, sh.getLastColumn())).getValues()[0];
   if (String(head[KEEP_DEADLINE_COL - 1] || '').toLowerCase() !== 'keepdeadline') sh.getRange(1, KEEP_DEADLINE_COL).setValue('keepDeadline');
 }
+/* v10: the re-draft runs in the draft room. Leagues column 24 holds the round
+   it is running (JSON { gen, needs, startedAt }; blank = the league has only
+   ever had its first draft), and DraftPicks column 8 says which round each
+   pick belongs to (blank = the first draft). See startSupplementalDraft_. */
+var REDRAFT_COL = 24, PICK_DRAFT_COL = 8;
 /* v9: the note a new banzuke leaves on a team it took picks out of (JSON
    { basho, picks:[{slot, name, now}] }); cleared when the player saves again.
    Users column 9, LeagueTeams column 5. See checkPicksForNewBasho_. */
@@ -820,7 +825,9 @@ function leagueRow(id){
     /* null = the clock is running. A number = paused, with that many ms left. */
     draftPaused: (v[r][21] === '' || v[r][21] == null) ? null : Math.max(0, Number(v[r][21]) || 0),
     /* when an open keeper window closes itself; '' = only by hand */
-    keepDeadline: isoCell_(v[r][22])
+    keepDeadline: isoCell_(v[r][22]),
+    /* the re-draft round this league is on, or null (see REDRAFT_COL) */
+    redraft: parseNote_(v[r][23])
   };
   return null;
 }
@@ -1671,7 +1678,20 @@ function setLeagueKeepers(body){
 // whose turn is it, given the draft order, the league's roster plan, and a
 // single pick counter that runs across BOTH phases (Makuuchi then Juryo).
 // The phases can now be different lengths: Makuuchi fills active+bench.
-function draftTurn(order, plan, pickIdx){
+// `needs` is for a re-draft, where every team already holds its keepers and
+// fills only what it is short: { handle(lower): { mk, jr } }. Without it this
+// is the first draft's snake, unchanged.
+function draftTurn(order, plan, pickIdx, needs){
+  if (needs){
+    var seq = draftSequence_(order, needs), mkN = 0;
+    seq.forEach(function(s){ if (s.phase === 'makuuchi') mkN++; });
+    var tot = seq.length;
+    if (!order.length || pickIdx >= tot) return { phase:'done', handle:null, total:tot };
+    var s = seq[pickIdx];
+    return { phase:s.phase, handle:s.handle, round:s.round, pickInRound:s.pickInRound,
+             perPhase:(s.phase==='makuuchi'?mkN:tot-mkN), mkPicks:mkN, jrPicks:tot-mkN,
+             total:tot, pickIdx:pickIdx };
+  }
   var N = order.length;
   var p = (plan && plan.mk != null) ? plan : rosterPlan({ rosterSize: plan });   // tolerate an old numeric arg
   var mkPicks = N * p.mk, jrPicks = N * p.farm, total = mkPicks + jrPicks;
@@ -1683,6 +1703,62 @@ function draftTurn(order, plan, pickIdx){
   return { phase:phase, handle:handle, round:round+1, pickInRound:pos+1,
            perPhase:(phase==='makuuchi'?mkPicks:jrPicks), mkPicks:mkPicks, jrPicks:jrPicks,
            total:total, pickIdx:pickIdx };
+}
+
+/* A re-draft's whole pick order, written out: the same snake as the first
+   draft, Makuuchi then Juryo, except that a team already full in a phase is
+   passed over. With equal needs all round it is exactly draftTurn's snake. */
+function draftSequence_(order, needs){
+  var out = [], N = order.length;
+  [['makuuchi', 'mk'], ['juryo', 'jr']].forEach(function(ph){
+    var rem = order.map(function(h){
+      var n = needs[String(h).toLowerCase()];
+      return Math.max(0, Math.floor(Number(n && n[ph[1]]) || 0));
+    });
+    for (var round = 0; rem.some(function(x){ return x > 0; }); round++){
+      var pos = 0;
+      for (var i = 0; i < N; i++){
+        var j = (round % 2 === 0) ? i : N - 1 - i;
+        if (rem[j] > 0){ rem[j]--; out.push({ phase:ph[0], handle:order[j], round:round + 1, pickInRound:++pos }); }
+      }
+    }
+  });
+  return out;
+}
+/* The turn at a pick number, for whichever draft this league is running. */
+function turnOf_(L, idx){
+  return draftTurn(L.draftOrder, rosterPlan(L), idx, (L.redraft && L.redraft.needs) || null);
+}
+/* Which round the pick log is on: '' for the first draft, else the basho the
+   re-draft was for. */
+function draftGen_(L){ return String((L && L.redraft && L.redraft.gen) || ''); }
+/* name(lower) -> owner, for every man on a roster in this league. A re-draft
+   starts with the keepers already placed, and they must count as taken. */
+function ownedBy_(id){
+  var rs = keeperRostersOf(id), out = {};
+  Object.keys(rs).forEach(function(h){
+    rs[h].makuuchi.concat(rs[h].juryo).forEach(function(n){ out[String(n).toLowerCase()] = h; });
+  });
+  return out;
+}
+/* For a re-draft, the new banzuke by division ({ makuuchi:{name(lower):name},
+   juryo:{…} }), so nobody is drafted into the wrong phase: boards saved for the
+   first draft still list men by the divisions they were in then. null for a
+   first draft, which keeps its old behaviour. */
+function redraftDivisions_(L){
+  if (!L || !L.redraft || !L.defaultOrder) return null;
+  var out = { makuuchi:{}, juryo:{} };
+  ['makuuchi', 'juryo'].forEach(function(d){
+    (L.defaultOrder[d] || []).forEach(function(n){ out[d][String(n).toLowerCase()] = String(n); });
+  });
+  return out;
+}
+/* Makuuchi men a member has in his lineup now: what decides whether his next
+   Makuuchi pick starts or sits. */
+function activeMkCount_(ros){
+  if (!ros) return 0;
+  var on = {}; (ros.active || []).forEach(function(n){ on[String(n).toLowerCase()] = 1; });
+  return (ros.makuuchi || []).filter(function(n){ return on[String(n).toLowerCase()]; }).length;
 }
 
 function setLeagueMode(body){
@@ -1940,10 +2016,15 @@ function dsNeedsWork_(core){
   return !!core.deadline && new Date(core.deadline).getTime() <= Date.now();
 }
 
-function draftPicksOf(id){
+/* The pick log of one round: the first draft (gen '') or a re-draft (gen =
+   its basho). Leave gen out to get the round the league is on now. */
+function draftPicksOf(id, gen){
+  if (gen === undefined) gen = draftGen_(leagueRow(id));
+  gen = String(gen || '');
   var v = sh_(SHEET_PICKS).getDataRange().getValues(), out = [];
   for (var r=1;r<v.length;r++){
     if (String(v[r][0]) !== String(id)) continue;
+    if (String(v[r][PICK_DRAFT_COL - 1] || '') !== gen) continue;
     out.push({ pickIndex:Number(v[r][1]), round:Number(v[r][2]), phase:String(v[r][3]),
       handle:String(v[r][4]), rikishi:String(v[r][5]), pickedAt:String(v[r][6]||'') });
   }
@@ -2001,7 +2082,7 @@ function settleDraft_(L){
   if (L.draftPaused != null) return L;           // the commissioner froze the clock
   if (!L.pickDeadline) return L;                 // no clock on this draft
   var boards = draftBoardsOf(L.id);
-  var picks = draftPicksOf(L.id);
+  var picks = draftPicksOf(L.id, draftGen_(L));
   /* The league row may be stale even inside the lock (see draftRowStale_). If
      the pick log disagrees with it, some other request has already moved the
      draft on: award nothing, and let the next poll — a fresh execution — settle
@@ -2011,42 +2092,45 @@ function settleDraft_(L){
   /* Never auto-draft into a pick log that is already wrong — draftState's
      tripwire will pause the draft and tell the commissioner. */
   if (!draftIntegrity_(picks).ok) return L;
-  var taken = {};
+  /* Taken = drafted in this round, or already on a roster: in a re-draft every
+     team's keepers are there before the first pick. */
+  var taken = ownedBy_(L.id);
   picks.forEach(function(p){ taken[String(p.rikishi).toLowerCase()] = 1; });
-  var plan = rosterPlan(L);
-  var counts = {};   // handle -> makuuchi picks so far, for the active/bench slot
-  picks.forEach(function(p){
-    if (p.phase === 'juryo') return;
-    var k = String(p.handle).toLowerCase(); counts[k] = (counts[k] || 0) + 1;
-  });
+  var divs = redraftDivisions_(L);
+  var plan = rosterPlan(L), gen = draftGen_(L), rostersNow = keeperRostersOf(L.id);
+  var counts = {};   // handle -> Makuuchi men in his lineup so far, for the active/bench slot
+  Object.keys(rostersNow).forEach(function(k){ counts[k] = activeMkCount_(rostersNow[k]); });
   var idx = L.draftPickIdx, deadline = L.pickDeadline, wrote = 0;
   var pickRows = [], rosterRows = [];
   /* Bounded: one pass can only ever settle as many picks as the draft has. */
   for (var guard = 0; guard < 400; guard++){
     if (new Date(deadline).getTime() > Date.now()) break;    // the man on the clock still has time
-    var turn = draftTurn(L.draftOrder, plan, idx);
+    var turn = turnOf_(L, idx);
     if (turn.phase === 'done' || !turn.handle) break;
     var order = orderFor_(L, turn.handle, turn.phase, boards);
     var name = null;
     for (var i = 0; i < order.length; i++){
-      if (!taken[String(order[i]).toLowerCase()]) { name = order[i]; break; }
+      var lk = String(order[i]).toLowerCase();
+      if (taken[lk]) continue;
+      if (divs && !divs[turn.phase][lk]) continue;          // not in this phase's division on the new banzuke
+      name = divs ? divs[turn.phase][lk] : order[i]; break;
     }
     if (!name) break;   // nothing to draft him — leave the clock stopped for a human
     var key = String(turn.handle).toLowerCase(), when = new Date().toISOString();
     var slot = 'bench';
     if (turn.phase !== 'juryo') slot = (counts[key] || 0) < plan.active ? 'active' : 'bench';
-    if (turn.phase !== 'juryo') counts[key] = (counts[key] || 0) + 1;
-    pickRows.push([L.id, idx, turn.round, turn.phase, turn.handle, name, when]);
+    if (slot === 'active') counts[key] = (counts[key] || 0) + 1;
+    pickRows.push([L.id, idx, turn.round, turn.phase, turn.handle, name, when, gen]);
     rosterRows.push([L.id, turn.handle, name, turn.phase, 'auto', when, slot]);
     taken[String(name).toLowerCase()] = 1;
     idx++; wrote++;
-    var next = draftTurn(L.draftOrder, plan, idx);
+    var next = turnOf_(L, idx);
     deadline = (next.phase === 'done') ? '' : deadlineFor_(L, next.handle, boards);
   }
   if (!wrote) return L;
-  if (pickRows.length)   sh_(SHEET_PICKS).getRange(sh_(SHEET_PICKS).getLastRow() + 1, 1, pickRows.length, 7).setValues(pickRows);
+  if (pickRows.length)   sh_(SHEET_PICKS).getRange(sh_(SHEET_PICKS).getLastRow() + 1, 1, pickRows.length, PICK_DRAFT_COL).setValues(pickRows);
   if (rosterRows.length) sh_(SHEET_ROSTERS).getRange(sh_(SHEET_ROSTERS).getLastRow() + 1, 1, rosterRows.length, 7).setValues(rosterRows);
-  var nextTurn = draftTurn(L.draftOrder, plan, idx);
+  var nextTurn = turnOf_(L, idx);
   var status = nextTurn.phase === 'done' ? 'complete' : 'active';
   sh_(SHEET_LEAGUES).getRange(L.row, 8).setValue(status);
   sh_(SHEET_LEAGUES).getRange(L.row, 10, 1, 2).setValues([[idx, nextTurn.phase]]);
@@ -2121,7 +2205,7 @@ function draftState(id, who){
       try { freshen_(); L = settleDraft_(leagueRow(id)); } finally { unlock_(lock); }
     }
   }
-  var picks = draftPicksOf(L.id);
+  var picks = draftPicksOf(L.id, draftGen_(L));
 
   /* The tripwire. Checked on every full poll; if the log is wrong and the
      draft is still running, stop it before another pick lands on top. */
@@ -2137,8 +2221,23 @@ function draftState(id, who){
     }
   }
 
-  var turn = L.draftStatus === 'active' ? draftTurn(L.draftOrder, rosterPlan(L), L.draftPickIdx) : { phase:L.draftStatus==='complete'?'done':'none' };
+  var turn = L.draftStatus === 'active' ? turnOf_(L, L.draftPickIdx) : { phase:L.draftStatus==='complete'?'done':'none' };
   var boards = L.mode === 'keepers' ? draftBoardsOf(L.id) : {};
+  /* A re-draft: every team's keepers, already on its roster before the first
+     pick, so the room can show them and leave them out of the pool. */
+  var redraft = null, kept = {}, keptNames = [];
+  if (L.redraft && L.draftStatus === 'active'){
+    var mineThisRound = {};
+    picks.forEach(function(p){ mineThisRound[String(p.handle).toLowerCase() + '|' + String(p.rikishi).toLowerCase()] = 1; });
+    var rsNow = keeperRostersOf(L.id);
+    (L.draftOrder || []).forEach(function(h){
+      var r = rsNow[String(h).toLowerCase()] || { makuuchi:[], juryo:[] };
+      var notPicked = function(n){ return !mineThisRound[String(h).toLowerCase() + '|' + String(n).toLowerCase()]; };
+      kept[h] = { makuuchi: r.makuuchi.filter(notPicked), juryo: r.juryo.filter(notPicked) };
+      keptNames = keptNames.concat(kept[h].makuuchi, kept[h].juryo);
+    });
+    redraft = { basho: L.redraft.gen, needs: L.redraft.needs || {} };
+  }
   var onClock = boards[String(turn.handle || '').toLowerCase()];
 
   /* Presence and chat ride on this poll rather than getting pollers of their
@@ -2179,6 +2278,8 @@ function draftState(id, who){
        a rewind has to go back to in order to clear it */
     alert: integ.ok ? null : { turns:integ.turns, names:integ.names, fixFrom:integ.fixFrom },
     picks:picks, turn:turn, pickedNames:picks.map(function(p){ return p.rikishi; }),
+    /* a re-draft: the round, each team's needs, and the keepers already placed */
+    redraft:redraft, kept:kept, keptNames:keptNames,
     /* the clock, as the client needs to draw it: when this pick expires, how
        long the man on the clock was given, and whether he asked to be auto-drafted */
     deadline: paused ? '' : (L.pickDeadline || ''),
@@ -2230,33 +2331,48 @@ function makePick(body){
        no longer owns. */
     L = settleDraft_(L);
     if (L.draftStatus !== 'active') return { ok:false, error:'The draft is already complete.' };
-    var logNow = draftPicksOf(L.id);
+    var gen = draftGen_(L);
+    var logNow = draftPicksOf(L.id, gen);
     if (draftRowStale_(L, logNow))
       return { ok:false, error:'The board just moved \u2014 give it a second and try again.' };
     if (!draftIntegrity_(logNow).ok)
       return { ok:false, error:'The pick log needs fixing first \u2014 the commissioner has been told.' };
-    var turn = draftTurn(L.draftOrder, rosterPlan(L), L.draftPickIdx);
+    var turn = turnOf_(L, L.draftPickIdx);
     if (turn.phase === 'done') return { ok:false, error:'The draft is already complete.' };
     if (!turn.handle || turn.handle.toLowerCase() !== u.handle.toLowerCase()) return { ok:false, error:'It\u2019s not your turn.' };
-    var already = draftPicksOf(L.id).some(function(p){ return p.rikishi.toLowerCase() === rikishi.toLowerCase(); });
+    var already = logNow.some(function(p){ return p.rikishi.toLowerCase() === rikishi.toLowerCase(); });
     if (already) return { ok:false, error: rikishi + ' has already been drafted in this league.' };
+    var rostersNow = keeperRostersOf(L.id), owner = ownedBy_(L.id)[rikishi.toLowerCase()];
+    if (owner) return { ok:false, error: rikishi + ' is already on ' + owner + '\u2019s roster.' };
+    /* A re-draft knows the new banzuke: a man must be in this phase's division. */
+    var divs = redraftDivisions_(L);
+    if (divs){
+      var lk = rikishi.toLowerCase(), other = turn.phase === 'juryo' ? 'makuuchi' : 'juryo';
+      var word = function(d){ return d === 'juryo' ? 'J\u016bry\u014d' : 'Makuuchi'; };
+      if (!divs[turn.phase][lk])
+        return { ok:false, error: divs[other][lk]
+          ? rikishi + ' is in ' + word(other) + ' on the new banzuke \u2014 this is the ' + word(turn.phase) + ' round.'
+          : rikishi + ' isn\u2019t on the new banzuke.' };
+      rikishi = divs[turn.phase][lk];                   // the banzuke's own spelling
+    }
 
     var now = new Date().toISOString();
     /* Write the slot explicitly. keeperRostersOf() treats a BLANK slot on a
        Makuuchi row as active — right for pre-bench leagues, but it would make
        every bench pick score here. Fill the starting lineup first, then bench;
-       the Juryo farm never scores. */
+       the Juryo farm never scores. In a re-draft the kept men already in his
+       lineup count. */
     var plan = rosterPlan(L);
     var slot = 'bench';
     if (turn.phase !== 'juryo') {
-      var mineNow = (keeperRostersOf(L.id)[u.handle.toLowerCase()] || { active:[] }).active.length;
+      var mineNow = activeMkCount_(rostersNow[u.handle.toLowerCase()]);
       slot = mineNow < plan.active ? 'active' : 'bench';
     }
-    sh_(SHEET_PICKS).appendRow([L.id, L.draftPickIdx, turn.round, turn.phase, u.handle, rikishi, now]);
+    sh_(SHEET_PICKS).appendRow([L.id, L.draftPickIdx, turn.round, turn.phase, u.handle, rikishi, now, gen]);
     sh_(SHEET_ROSTERS).appendRow([L.id, u.handle, rikishi, turn.phase, 'draft', now, slot]);
 
     var nextIdx = L.draftPickIdx + 1;
-    var nextTurn = draftTurn(L.draftOrder, rosterPlan(L), nextIdx);
+    var nextTurn = turnOf_(L, nextIdx);
     var status = nextTurn.phase === 'done' ? 'complete' : 'active';
     sh_(SHEET_LEAGUES).getRange(L.row, 8).setValue(status);                                 // draftStatus (col 8)
     sh_(SHEET_LEAGUES).getRange(L.row, 10, 1, 2).setValues([[nextIdx, nextTurn.phase]]);     // draftPickIdx (10) + draftPhase (11); leave draftOrder (col 9) intact
@@ -2316,7 +2432,7 @@ function pauseDraft(body){
    the lock. Shared by the commissioner's Pause and the tripwire. */
 function pauseRow_(L){
   var boards = draftBoardsOf(L.id);
-  var turn = draftTurn(L.draftOrder, rosterPlan(L), L.draftPickIdx);
+  var turn = turnOf_(L, L.draftPickIdx);
   var full = clockFor_(L, turn.handle, boards) * 1000;
   var left = L.pickDeadline ? new Date(L.pickDeadline).getTime() - Date.now() : full;
   left = Math.max(5000, Math.min(full, isNaN(left) ? full : left));   // never resume onto a 0-second clock
@@ -2348,7 +2464,7 @@ function resumeDraft(body){
       if (asked !== Number(L.pickClock)){
         clock = asked; L.pickClock = asked;
         sh_(SHEET_LEAGUES).getRange(L.row, 17).setValue(asked);
-        var turn = draftTurn(L.draftOrder, rosterPlan(L), L.draftPickIdx);
+        var turn = turnOf_(L, L.draftPickIdx);
         left = clockFor_(L, turn.handle, draftBoardsOf(L.id)) * 1000;
       }
     }
@@ -2372,7 +2488,8 @@ function rewindDraft(body){
     var L = c.L;
     if (L.draftStatus !== 'active' && L.draftStatus !== 'complete')
       return { ok:false, error:'There\u2019s no draft to rewind.' };
-    var picks = draftPicksOf(L.id).filter(function(p){ return p.phase !== 'redraft'; });
+    var gen = draftGen_(L);
+    var picks = draftPicksOf(L.id, gen).filter(function(p){ return p.phase !== 'redraft'; });
     if (!picks.length) return { ok:false, error:'Nobody has picked yet.' };
     var next = nextPickFromLog_(picks);
     var to = (body.toPick === undefined || body.toPick === null || body.toPick === '')
@@ -2382,7 +2499,24 @@ function rewindDraft(body){
     /* A finished draft can be reopened only while its rosters are still exactly
        what the draft made them. Once a trade, an add/drop or a tournament has
        happened, taking picks back would unpick those too. */
-    if (L.draftStatus === 'complete'){
+    if (L.draftStatus === 'complete' && gen){
+      /* A finished re-draft: the same rule, counted from when it opened. Its
+         basho must not have started (a man who has fought can't be unpicked),
+         and nothing may have changed hands since. */
+      if (readResults().length) return { ok:false, error:'The basho has started \u2014 the re-draft can\u2019t be reopened now.' };
+      var since = isoCell_(L.redraft.startedAt) || '';
+      var tvR = sh_(SHEET_TRADES) ? sh_(SHEET_TRADES).getDataRange().getValues() : [];
+      for (var tr = 1; tr < tvR.length; tr++)
+        if (String(tvR[tr][1]) === String(L.id) && isoCell_(tvR[tr][7]) >= since)
+          return { ok:false, error:'Trades have been made since the re-draft \u2014 it can\u2019t be reopened.' };
+      var rvR = sh_(SHEET_ROSTERS).getDataRange().getValues();
+      for (var rr = 1; rr < rvR.length; rr++){
+        if (String(rvR[rr][0]) !== String(L.id) || isoCell_(rvR[rr][5]) < since) continue;
+        var viaR = String(rvR[rr][4] || '').toLowerCase();
+        if (viaR !== 'draft' && viaR !== 'auto')
+          return { ok:false, error:'Rosters have changed since the re-draft \u2014 it can\u2019t be reopened.' };
+      }
+    } else if (L.draftStatus === 'complete'){
       if (tournamentActive()) return { ok:false, error:'The tournament has started \u2014 the draft can\u2019t be reopened now.' };
       var keptAny = Object.keys(keepsOf(L.id)).length > 0;
       if (keptAny || getRedraft_(L.id) || draftPicksOf(L.id).some(function(p){ return p.phase === 'redraft'; }))
@@ -2416,12 +2550,13 @@ function rewindDraft(body){
     }
     var ps = sh_(SHEET_PICKS), pv = ps.getDataRange().getValues(), pickDel = [];
     for (var q = pv.length - 1; q >= 1; q--)
-      if (String(pv[q][0]) === String(L.id) && String(pv[q][3]) !== 'redraft' && Number(pv[q][1]) >= to) pickDel.push(q + 1);
+      if (String(pv[q][0]) === String(L.id) && String(pv[q][3]) !== 'redraft' && Number(pv[q][1]) >= to &&
+          String(pv[q][PICK_DRAFT_COL - 1] || '') === gen) pickDel.push(q + 1);   // this round's picks only
     deleteRowList_(rs, rosterDel);
     deleteRowList_(ps, pickDel);
 
-    var plan = rosterPlan(L), boards = draftBoardsOf(L.id);
-    var turn = draftTurn(L.draftOrder, plan, to);
+    var boards = draftBoardsOf(L.id);
+    var turn = turnOf_(L, to);
     ensurePausedHead_();
     sh_(SHEET_LEAGUES).getRange(L.row, 8).setValue('active');
     sh_(SHEET_LEAGUES).getRange(L.row, 10, 1, 2).setValues([[to, turn.phase]]);
@@ -3899,26 +4034,98 @@ function openSupplementalDraft(body){
 
 /* The re-draft proper. Caller holds the script lock. Reached either straight
    from the commissioner (no keeper limits) or from closeKeeperWindow once the
-   cut has been applied. */
+   cut has been applied.
+
+   It runs in the draft room, exactly like the first draft: the snake, the
+   pick clock, auto-draft off each member's board, and the commissioner's
+   pause, resume and rewind. The difference is that every team starts with its
+   keepers already on its roster and drafts only what it is short, so a team
+   that is full in a phase is passed over. Worst finish picks first. Picks go
+   in the log under this basho (PICK_DRAFT_COL), apart from the first draft's.
+
+   (Until 2026-11-05 the re-draft was its own screen, status 'redraft', with
+   no clock: one absent member stopped it for everyone. A league still on that
+   screen finishes there; redraftState/redraftPick are kept for it.) */
 function startSupplementalDraft_(L){
-  var banzuke = fetchBanzukeNames(bashoId_());
+  var banzuke = rankedBanzuke_(bashoId_());
   if (!banzuke.makuuchi.length && !banzuke.juryo.length) return { ok:false, error:'Could not read the current banzuke from sumo-api. Try again shortly.' };
+  var basho = String(readMeta().basho || '').trim() || String(bashoId_());
+  if (L.redraft && String(L.redraft.gen) === basho)
+    return { ok:false, error:'This league has already re-drafted for ' + basho + '.' };
   var inB = {}; banzuke.makuuchi.forEach(function(n){ inB[n.toLowerCase()]='makuuchi'; }); banzuke.juryo.forEach(function(n){ inB[n.toLowerCase()]='juryo'; });
-  {
-    var sh = sh_(SHEET_ROSTERS), v = sh.getDataRange().getValues(), released=[], del=[];
-    for (var r=1;r<v.length;r++){
-      if (String(v[r][0]) !== String(L.id)) continue;
-      var name = String(v[r][2]||''), div = inB[name.toLowerCase()];
-      if (!div){ del.push(r+1); released.push(name); }
-      else if (String(v[r][3]||'').toLowerCase() !== div) sh.getRange(r+1,4).setValue(div);   // moved between the two divisions
-    }
-    del.sort(function(a,b){return b-a;}).forEach(function(row){ sh.deleteRow(row); });
-    if (readMeta()['rollover:' + L.id]) setMeta_('rollover:' + L.id, '');   // this basho's roll-over is under way
-    var order = keeperStandings(L.id);                       // worst first
-    setRedraft_(L.id, { order:order, cursor:0, banzuke:banzuke });
-    sh_(SHEET_LEAGUES).getRange(L.row, 8).setValue('redraft');
-    return { ok:true, released:released, order:order, pool: redraftPool_(L.id).length };
+  var sh = sh_(SHEET_ROSTERS), v = sh.getDataRange().getValues(), released=[], del=[];
+  for (var r=1;r<v.length;r++){
+    if (String(v[r][0]) !== String(L.id)) continue;
+    var name = String(v[r][2]||''), div = inB[name.toLowerCase()];
+    if (!div){ del.push(r+1); released.push(name); }
+    else if (String(v[r][3]||'').toLowerCase() !== div) sh.getRange(r+1,4).setValue(div);   // moved between the two divisions
   }
+  del.sort(function(a,b){return b-a;}).forEach(function(row){ sh.deleteRow(row); });
+  if (readMeta()['rollover:' + L.id]) setMeta_('rollover:' + L.id, '');   // this basho's roll-over is under way
+  if (getRedraft_(L.id)) setRedraft_(L.id, '');                          // nothing left of the old screen
+
+  var order = keeperStandings(L.id);                       // worst first
+  var plan = rosterPlan(L), rosters = keeperRostersOf(L.id), owned = ownedBy_(L.id), needs = {};
+  order.forEach(function(h){
+    var ros = rosters[h.toLowerCase()] || { makuuchi:[], juryo:[] };
+    needs[h.toLowerCase()] = { mk: Math.max(0, plan.mk - ros.makuuchi.length),
+                               jr: Math.max(0, plan.farm - ros.juryo.length) };
+  });
+  /* The pool can run short of what everyone is owed (more teams than the
+     banzuke can fill): the snake stops where the pool does. */
+  var free = { makuuchi: banzuke.makuuchi.filter(function(n){ return !owned[n.toLowerCase()]; }).length,
+               juryo:    banzuke.juryo.filter(function(n){ return !owned[n.toLowerCase()]; }).length };
+  var seq = draftSequence_(order, needs), seen = { makuuchi:0, juryo:0 };
+  order.forEach(function(h){ needs[h.toLowerCase()] = { mk:0, jr:0 }; });
+  seq.forEach(function(p){
+    if (seen[p.phase]++ >= free[p.phase]) return;
+    needs[String(p.handle).toLowerCase()][p.phase === 'juryo' ? 'jr' : 'mk']++;
+  });
+
+  var rd = { gen: basho, needs: needs, startedAt: new Date().toISOString() };
+  var clock = Math.max(15, Math.min(28800, Number(L.pickClock) || PICK_CLOCK_DEFAULT));
+  var first = draftTurn(order, plan, 0, needs);
+  var status = first.phase === 'done' ? 'complete' : 'active';
+  var L2 = leagueRow(L.id);
+  L2.pickClock = clock; L2.redraft = rd; L2.draftOrder = order;
+  var deadline = status === 'active' ? deadlineFor_(L2, first.handle, draftBoardsOf(L.id)) : '';
+  var lsh = sh_(SHEET_LEAGUES);
+  ensurePausedHead_(lsh);
+  ensureColHead_(lsh, REDRAFT_COL, 'redraft');
+  ensureColHead_(ensureSheet(SpreadsheetApp.getActiveSpreadsheet(), SHEET_PICKS,
+    ['leagueId', 'pickIndex', 'round', 'phase', 'handle', 'rikishi', 'pickedAt', 'draft']), PICK_DRAFT_COL, 'draft');
+  lsh.getRange(L.row, 8, 1, 4).setValues([[status, JSON.stringify(order), 0, first.phase]]);
+  lsh.getRange(L.row, 17, 1, 3).setValues([[clock, deadline, JSON.stringify(banzuke)]]);   // banzuke order: everyone's fallback board
+  lsh.getRange(L.row, 22).setValue('');
+  lsh.getRange(L.row, REDRAFT_COL).setValue(JSON.stringify(rd));
+  clearSchedule_(L2);                                      // draft day has arrived; the date is spent
+  dsBust_(L.id);
+  return { ok:true, released:released, order:order, needs:needs, draftStatus:status, deadline:deadline,
+           pickClock:clock, pool: free.makuuchi + free.juryo };
+}
+/* The new banzuke, by division, in banzuke order (Y1e, Y1w, O1e …), for the
+   re-draft's fallback board. fetchBanzukeNames lists all of East, then West. */
+function rankedBanzuke_(bashoId){
+  var out = { makuuchi:[], juryo:[] }, divs = [['Makuuchi','makuuchi'],['Juryo','juryo']];
+  var TIER = { Y:0, O:1, S:2, K:3, M:4, J:5 };
+  for (var d = 0; d < divs.length; d++){
+    try {
+      var resp = UrlFetchApp.fetch('https://sumo-api.com/api/basho/' + bashoId + '/banzuke/' + divs[d][0], { muteHttpExceptions:true });
+      if (resp.getResponseCode() !== 200) continue;
+      var data = JSON.parse(resp.getContentText()), rows = [];
+      [].concat(data.east || [], data.west || []).forEach(function(row, i){
+        var name = String(row.shikonaEn || row.shikona || row.Rikishi || ''); if (!name) return;
+        var num = String(row.rank || '').match(/(\d+)/);
+        var key = Number(row.rankValue);
+        if (isNaN(key) || !row.rankValue) key = (TIER[tierFromRank_(row.rank, divs[d][0])] || 0) * 100 + (num ? Number(num[1]) : 0);
+        var west = /west/i.test(String(row.side || row.rank || '')) ? 1 : 0;
+        rows.push({ name:name, key:key, west:west, i:i });
+      });
+      rows.sort(function(a, b){ return a.key - b.key || a.west - b.west || a.i - b.i; });
+      out[divs[d][1]] = rows.map(function(x){ return x.name; });
+    } catch (e) {}
+  }
+  return out;
 }
 function redraftState(id){
   var L = leagueRow(id); if (!L) return { ok:false, error:'League not found.' };

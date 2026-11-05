@@ -207,7 +207,8 @@
     .lm thead th span{ display:none }
   }
 </style>
-<script src="gg-config.js"></script><script src="gg-account.js"></script>
+<script src="gg-config.js"></script>
+<script src="gg-basho.js"></script><script src="gg-account.js"></script>
 </head>
 <body>
 <script src="gg-mawashi.js"></script><script src="gg-notify.js"></script><script src="gg-auth.js"></script><script src="gg-nav.js"></script>
@@ -374,7 +375,9 @@
     var out = [];
     var lv = liveOf(r.n);
     if (!onBanzuke(r)) out.push('<span class="chip alert">Not on the current banzuke</span>');
-    if (r.lk) out.push('<span class="chip alert">Kyūjō</span>');
+    /* lk is the dossier's: he missed the whole of the last FINISHED basho. Bare
+       "Kyūjō" beside the new banzuke's rank read as out of the coming one. */
+    if (r.lk) out.push('<span class="chip alert">Sat out the last basho</span>');
     /* `lv` carries four levels and is not decoration — projWins() reads it,
        zeroing an "out" and docking 1.7 / 0.7 / 0.2 wins for high / mid / iron.
        Only "out" was being rendered, so three quarters of the site's own
@@ -471,6 +474,26 @@
   }
   function bashoShort(id){ return String(id).slice(2,4) + "’" + String(id).slice(0,2).slice(-2); }
 
+  /* Has this basho finished? rankHistory lists a basho as soon as its banzuke
+     is out, two weeks before day 1, and its bouts arrive a day at a time, so
+     "fifteen minus bouts fought" called every man fully absent before Kyūshū
+     had started, and would have called a 3–2 man ten days absent on day 5.
+     Absences are counted only once the basho is over: the calendar's end
+     date where it has the basho, else the month after. */
+  function plain(s){ return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
+  function bashoOver(id){
+    var want = plain(bashoLabel(id)), cal = (window.GyojiGuide && GyojiGuide.basho && GyojiGuide.basho.schedule) || [];
+    for (var i = 0; i < cal.length; i++)
+      if (plain(cal[i].name) === want) return Date.now() > new Date(cal[i].end).getTime();
+    var now = new Date(), ym = now.getFullYear() * 100 + now.getMonth() + 1;
+    return Number(id) < ym;
+  }
+  /* "8–7", "0–0–15", or for a basho still to finish "3–2 so far" / "Not fought yet" */
+  function recordLabel(d){
+    if (!d.over) return d.bouts ? d.w + "–" + d.l + " so far" : "Not fought yet";
+    return d.w + "–" + d.l + (d.absent ? "–" + d.absent : "");
+  }
+
   var careerCache = {};
   function fetchCareer(id){
     if (careerCache[id]) return careerCache[id];
@@ -529,7 +552,8 @@
         /* the salaried divisions fight fifteen; everyone below fights seven */
         var div = Math.floor(row.rankValue / 100);
         row.full = (div <= 6) ? 15 : 7;
-        row.absent = Math.max(0, row.full - row.bouts);
+        row.over = bashoOver(row.bashoId);
+        row.absent = row.over ? Math.max(0, row.full - row.bouts) : 0;   // not over: nothing missed yet
         row.label = bashoLabel(row.bashoId);
       });
       return { series: out, records: mine };
@@ -661,8 +685,8 @@
 
   function careerTable(series){
     var rows = series.slice().reverse().map(function(d){
-      return '<tr><td>'+esc(d.label)+'</td><td>'+esc(d.rank||"")+'</td><td>'+d.w+'–'+d.l+
-             (d.absent ? '–'+d.absent : '')+'</td><td>'+d.absent+'</td></tr>';
+      return '<tr><td>'+esc(d.label)+'</td><td>'+esc(d.rank||"")+'</td><td>'+esc(recordLabel(d))+
+             '</td><td>'+(d.over ? d.absent : '–')+'</td></tr>';
     }).join("");
     return '<table class="cc-table"><caption class="sr-only">Rank, record and days absent by basho</caption>' +
       '<thead><tr><th>Basho</th><th>Rank</th><th>Record</th><th>Absent</th></tr></thead><tbody>' +
@@ -730,8 +754,7 @@
             var i = Math.floor(((ev.clientX - box.left) * (w / box.width) - pad.l) / step);
             if (i < 0 || i >= win.length) return;
             var d = win[i];
-            hint.innerHTML = '<b>'+esc(d.label)+'</b> · '+esc(d.rank||"")+' · '+
-              d.w+'–'+d.l+(d.absent ? '–'+d.absent : '')+
+            hint.innerHTML = '<b>'+esc(d.label)+'</b> · '+esc(d.rank||"")+' · '+esc(recordLabel(d))+
               (d.absent ? ' · <span class="cc-out">'+d.absent+' absent</span>' : '');
           });
           sv.addEventListener("mouseleave", function(){ hint.textContent = "Hover a basho for the detail."; });

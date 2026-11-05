@@ -64,6 +64,12 @@ for (const f of existsSync(notesDir) ? readdirSync(notesDir) : []) {
   }
 }
 const hasArt = n => existsSync(join(ROOT, 'images', 'rikishi', n + '.webp'));
+/* Men whose JSA photo is still only a headshot. Their .webp exists, so the
+   cards use it, but they stay off the home page (the banzuke art and the
+   game) until the JSA reshoots them in kesho-mawashi: then run
+   python3 tools/jsa-portrait.py <Name> --write and take them out of here. */
+const HEADSHOT_ONLY = new Set(['Asahifuji', 'Ryuho']);
+const homeArt = n => hasArt(n) && !HEADSHOT_ONLY.has(n);
 
 /* a table is `NAME = <JSON>;` inside a file */
 function table(file, name) {
@@ -106,8 +112,8 @@ const kanjiOf = n => (profiles[n] && profiles[n].kanji) || live[n].kanji;
     if (w) { if (r.c !== w.code) { r.c = w.code; ch++; } if (w.num && r.n != null && r.n !== w.num) r.n = w.num; if (r.off) delete r.off; }
     else if (!r.off) { r.off = true; gone.push(n); }
   }
-  for (const n of Object.keys(live)) if (!v[n]) { if (hasArt(n)) { v[n] = { k: kanjiOf(n), c: live[n].code, src: `images/rikishi/${n}.webp` }; add.push(n); } else wait.push(n); }
-  note(t, ch, gone, add, wait.length ? 'waiting on a portrait: ' + wait.join(', ') : ''); if (WRITE) t.put(v); }
+  for (const n of Object.keys(live)) if (!v[n]) { if (homeArt(n)) { v[n] = { k: kanjiOf(n), c: live[n].code, src: `images/rikishi/${n}.webp` }; add.push(n); } else wait.push(n); }
+  note(t, ch, gone, add, wait.length ? 'waiting on a full-body portrait: ' + wait.join(', ') : ''); if (WRITE) t.put(v); }
 
 /* gg-rikishi.js ALL (the home page game): {k, c, d, h, p, j}; it shows a portrait, so newcomers need art */
 { const t = table('gg-rikishi.js', 'ALL'), v = t.value; let ch = 0; const gone = [], add = [], wait = [];
@@ -118,7 +124,7 @@ const kanjiOf = n => (profiles[n] && profiles[n].kanji) || live[n].kanji;
   }
   for (const n of Object.keys(live)) if (!v[n]) {
     const p = profiles[n];
-    if (hasArt(n) && p) { v[n] = { k: kanjiOf(n), c: live[n].code, d: live[n].div, h: p.stable, p: p.country === 'Japan' ? p.pref : p.country, j: p.country === 'Japan' }; add.push(n); }
+    if (homeArt(n) && p) { v[n] = { k: kanjiOf(n), c: live[n].code, d: live[n].div, h: p.stable, p: p.country === 'Japan' ? p.pref : p.country, j: p.country === 'Japan' }; add.push(n); }
     else wait.push(n);
   }
   note(t, ch, gone, add, wait.length ? 'waiting on a portrait and profile: ' + wait.join(', ') : ''); if (WRITE) t.put(v); }
